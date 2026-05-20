@@ -30,7 +30,7 @@ module.exports = function (app) {
       },
       sudo: {
         type: 'boolean',
-        title: 'Use sudo when setting the time',
+        title: 'Fall back to sudo if setting the time without sudo fails',
         default: true
       },
       preferNetworkTime: {
@@ -66,7 +66,7 @@ module.exports = function (app) {
             const useSudo = typeof options.sudo === 'undefined' || options.sudo
             const setDate = `date --iso-8601 -u -s "${datetime}"`
             const command = useSudo
-              ? `if sudo -n date &> /dev/null ; then sudo ${setDate} ; else exit 3 ; fi`
+              ? `${setDate} 2>/dev/null || if sudo -n date &> /dev/null ; then sudo ${setDate} ; else exit 3 ; fi`
               : setDate
             child = require('child_process').spawn('sh', ['-c', command])
             child.on('exit', value => {
@@ -76,7 +76,7 @@ module.exports = function (app) {
                 debug(lastMessage)
               } else if (value === 3) {
                 lastMessage =
-                  'Passwordless sudo not available, can not set system time'
+                  'Could not set system time without sudo, and passwordless sudo is not available. Either set the setuid bit on /usr/bin/date (chmod u+s /usr/bin/date) or grant passwordless sudo for /bin/date.'
                 logError(lastMessage)
               }
             })
