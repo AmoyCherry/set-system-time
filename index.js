@@ -30,7 +30,7 @@ module.exports = function (app) {
       },
       sudo: {
         type: 'boolean',
-        title: 'Use sudo when setting the time',
+        title: 'Fall back to sudo if setting time directly fails',
         default: true
       },
       preferNetworkTime: {
@@ -58,34 +58,58 @@ module.exports = function (app) {
     }
     plugin.unsubscribes.push(
       stream.onValue(function (datetime) {
-        var child
         if (process.platform == 'win32') {
           console.error("Set-system-time supports only linux-like os's")
-        } else {
-          if( ! plugin.useNetworkTime(options) ){
-            const useSudo = typeof options.sudo === 'undefined' || options.sudo
-            const setDate = `date --iso-8601 -u -s "${datetime}"`
-            const command = useSudo
-              ? `if sudo -n date &> /dev/null ; then sudo ${setDate} ; else exit 3 ; fi`
-              : setDate
-            child = require('child_process').spawn('sh', ['-c', command])
-            child.on('exit', value => {
-              if (value === 0) {
-                count++
-                lastMessage = 'System time set to ' + datetime
-                debug(lastMessage)
-              } else if (value === 3) {
-                lastMessage =
-                  'Passwordless sudo not available, can not set system time'
-                logError(lastMessage)
-              }
-            })
-            child.stderr.on('data', function (data) {
-              lastMessage = data.toString()
-              logError(lastMessage)
-            })
-          }
+          return
         }
+        if (plugin.useNetworkTime(options)) {
+          return
+        }
+
+        const sudoFallbackEnabled = typeof options.sudo === 'undefined' || options.sudo
+        const setDate = `date --iso-8601 -u -s "${datetime}"`
+
+        let directStderr = ''
+        const directChild = require('child_process').spawn('sh', ['-c', setDate])
+        directChild.stderr.on('data', data => {
+          directStderr += data.toString()
+        })
+        directChild.on('close', directCode => {
+          if (directCode === 0) {
+            count++
+            lastMessage = 'System time set to ' + datetime
+            debug(lastMessage)
+            return
+          }
+
+          const directError = directStderr.trim() || `exit code ${directCode}`
+          if (!sudoFallbackEnabled) {
+            lastMessage = `Failed to set system time: ${directError}. Enable sudo fallback in plugin settings, or set the setuid bit on /usr/bin/date (chmod u+s).`
+            logError(lastMessage)
+            return
+          }
+
+          debug(`Setting time directly failed (${directError}), trying with sudo...`)
+          const sudoCommand = `if sudo -n date &> /dev/null ; then sudo ${setDate} ; else exit 3 ; fi`
+          let sudoStderr = ''
+          const sudoChild = require('child_process').spawn('sh', ['-c', sudoCommand])
+          sudoChild.stderr.on('data', data => {
+            sudoStderr += data.toString()
+          })
+          sudoChild.on('close', sudoCode => {
+            if (sudoCode === 0) {
+              count++
+              lastMessage = 'System time set to ' + datetime + ' (using sudo)'
+              debug(lastMessage)
+            } else if (sudoCode === 3) {
+              lastMessage = `Failed to set system time. Direct command failed (${directError}) and passwordless sudo is not available. Enable passwordless sudo for date, or set the setuid bit on /usr/bin/date (chmod u+s).`
+              logError(lastMessage)
+            } else {
+              lastMessage = `Failed to set system time with sudo: ${sudoStderr.trim() || 'exit code ' + sudoCode}`
+              logError(lastMessage)
+            }
+          })
+        })
       })
     )
   }
